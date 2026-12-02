@@ -1,5 +1,7 @@
+from dataclasses import replace
+
 from .journal import HandoffRegister
-from .schema import ContractError, HandoffInquiry, RouteReview, boolean, checksum, encode, instant, integer, key, text
+from .schema import ContractError, HandoffInquiry, RouteReview, boolean, checksum, encode, instant, integer, key, text, validate_request_filters
 
 from .handoff_terms import service as handoff_terms
 from .courier_routes import service as courier_routes
@@ -114,22 +116,60 @@ class CourierDesk:
         with self.journal.transaction(change=True) as db:
             revision = self.journal.head(db)
             source = self.journal.read_profiles(db, revision)
+            recheck = self.resolve_recheck(db, demand)
+            if recheck is not None:
+                # The recheck is anchored to the pickup point confirmed by the prior inquiry.
+                demand = self.anchor_pickup_point(demand, recheck['pickup_point'])
             frame = RouteReview(demand, preceding_handoff=self.journal.remembered(db, demand),
-                          withdrawn=self.journal.withdrawal_refs(db))
+                          withdrawn=self.journal.withdrawal_refs(db), recheck=recheck)
 
             for module in ORDER:
                 profile, digest, rows = source.get(module.STAGE, (0, '', []))
                 frame.corridor_releases[module.STAGE] = {'version': profile, 'digest': digest[:16]}
                 if module is INVENTORY:
                     laboratory_corridors.prepare(frame, source.get(laboratory_corridors.STAGE, (0, '', []))[2])
-                    frame.indexed = self.journal.find_refs(db, module.STAGE, profile, frame.clinic_terms)
+                    if not demand.recheck:
+                        frame.indexed = self.journal.find_refs(db, module.STAGE, profile, frame.clinic_terms)
                 module.evaluate(frame, rows)
+            pickup_point = demand.custody_details.get('pickup_from')
             exposure = self.journal.record_lookup(db, demand, revision, frame.pickup_trace.get('remember'),
-                                                  len(frame.approved_handoffs), frame.pickup_trace.pop('allocation', None))
+                                                  len(frame.approved_handoffs), frame.pickup_trace.pop('allocation', None),
+                                                  pickup_point)
         for private_field in ('remember',):
             frame.pickup_trace.pop(private_field, None)
+        if frame.recheck is not None:
+            frame.pickup_trace['recheck'] = frame.recheck
         return {'revision': revision, 'request': exposure, 'profiles': frame.corridor_releases, 'result': frame.approved_handoffs,
                 'context': frame.pickup_trace, 'reasons': dict(sorted(frame.routing_exclusions.items()))}
+
+    @staticmethod
+    def anchor_pickup_point(demand, pickup_point):
+        explicit = demand.custody_details.get('pickup_from')
+        if explicit is not None and explicit != pickup_point:
+            # The follow-up points at another pickup point; confirm it instead of inheriting the old one.
+            raise ContractError('pickup_confirmation_required',
+                                'the follow-up names another pickup point; confirm it before rechecking')
+        facts = dict(demand.custody_details)
+        facts['pickup_from'] = pickup_point
+        return replace(demand, custody_details=validate_request_filters(facts))
+
+    def resolve_recheck(self, db, demand):
+        if not demand.recheck:
+            return None
+        # The follow-up inherits only the pickup point confirmed within the same
+        # isolated conversation; a new dispatcher or jurisdiction starts fresh.
+        prior = self.journal.preceding_inquiry(db, demand)
+        pickup_point = prior.get('pickup_point') if prior else None
+        if not pickup_point:
+            raise ContractError('pickup_confirmation_required',
+                                'confirm the pickup point before rechecking this thread')
+        # A previous inquiry that looked elsewhere and found no dispatchable shift cannot
+        # be carried over silently; the dispatcher must re-confirm where to pick up.
+        if prior['count'] == 0:
+            raise ContractError('pickup_confirmation_required',
+                                'the previous inquiry found no dispatchable shift; confirm the pickup point')
+        return {'picks_up_request': prior['id'], 'at': prior['search_at'],
+                'pickup_point': pickup_point, 'actor': prior['actor'], 'scope': prior['scope']}
 
     def feedback(self, raw, actor=None):
         raise ContractError('unsupported_feedback', 'this workflow does not allocate exposures')

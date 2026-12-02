@@ -25,3 +25,7 @@
 | TRAP-14 | 同一批内重复业务键被一并隔离。 | `src/dentroute/handoff_terms/service.py` | `tests/test_handoff_terms.py::TestBusinessRules::test_reject_duplicate_references` |
 | TRAP-20 | 存在环时只保留已经确定的最短合法路径。 | `src/dentroute/laboratory_corridors/transitions.py` | `tests/test_laboratory_corridors.py::TestBusinessRules::test_transfer_cycle` |
 | TRAP-23 | 档期结束端点不能排入新任务。 | `src/dentroute/pickup_deadlines/decisions.py` | `tests/test_pickup_deadlines.py::TestBusinessRules::test_exclusive_end` |
+| TRAP-61 | 同点补查从现行目录按取件点召回，不沿用旧查询词；新增同点班次不被漏掉。 | `src/dentroute/courier_routes/retrieval.py` | `tests/test_pickup_recheck.py::TestSamePointRecheck::test_recheck_recalls_new_lines_from_the_live_catalogue` |
+| TRAP-62 | 词典改指别处后，普通检索随之变化，同点补查仍只回到原取件点。 | `src/dentroute/courier_routes/retrieval.py` `src/dentroute/desk.py` | `tests/test_pickup_recheck.py::TestSamePointRecheck::test_recheck_does_not_follow_a_repointed_glossary` |
+| TRAP-63 | 改查别处且无可派班次后，再补查必须先确认取件点（409）。 | `src/dentroute/desk.py` | `tests/test_pickup_recheck.py::TestSamePointRecheck::test_empty_prior_inquiry_blocks_the_follow_up` |
+| TRAP-64 | 同名会话在更换调度员或辖区后按权限隔离，补查重新确认取件点。 | `src/dentroute/journal.py` `src/dentroute/desk.py` | `tests/test_pickup_recheck.py::TestSamePointRecheck::test_conversation_is_isolated_per_actor_and_scope` |

@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS commands (command_id TEXT PRIMARY KEY, digest TEXT NO
 CREATE TABLE IF NOT EXISTS lookups (
     id INTEGER PRIMARY KEY, actor TEXT NOT NULL, revision INTEGER NOT NULL, thread TEXT,
     clue TEXT, scope TEXT NOT NULL, search_at INTEGER NOT NULL, count INTEGER NOT NULL,
-    experiment TEXT, arm TEXT, outcome_epoch TEXT);
+    experiment TEXT, arm TEXT, outcome_epoch TEXT, pickup_point TEXT);
 CREATE INDEX IF NOT EXISTS conversation_latest ON lookups(actor, thread, id DESC);
 
 
@@ -40,6 +40,13 @@ INSERT OR IGNORE INTO releases VALUES (0, 0, NULL, 'initial', 0);
 '''
 
 
+def _migrate(db):
+    # Older ledgers predate the per-inquiry pickup point used by same-point rechecks.
+    columns = {row[1] for row in db.execute('PRAGMA table_info(lookups)')}
+    if 'pickup_point' not in columns:
+        db.execute('ALTER TABLE lookups ADD COLUMN pickup_point TEXT')
+
+
 class HandoffRegister:
     def __init__(self, filename):
         self.filename = Path(filename)
@@ -47,6 +54,7 @@ class HandoffRegister:
         with closing(self.connect()) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(DDL)
+            _migrate(db)
 
     def connect(self):
         db = sqlite3.connect(self.filename, timeout=6, isolation_level=None)
@@ -145,19 +153,33 @@ class HandoffRegister:
     def remembered(db, demand):
         if not demand.thread:
             return {}
-        row = db.execute('''SELECT clue, scope, search_at FROM lookups
+        row = db.execute('''SELECT clue, scope, search_at, pickup_point FROM lookups
                             WHERE actor=? AND thread=? AND scope=? AND search_at <= ?
                             ORDER BY search_at DESC, id DESC LIMIT 1''',
                          (demand.actor, demand.thread, demand.scope, demand.at)).fetchone()
         return dict(row) if row else {}
 
+    @staticmethod
+    def preceding_inquiry(db, demand):
+        """Locate the most recent inquiry in the same isolated conversation.
 
+        The (actor, thread, scope) key keeps a renamed conversation under a new
+        dispatcher or jurisdiction from inheriting another authority's pickup point.
+        """
+        if not demand.thread:
+            return {}
+        row = db.execute('''SELECT id, actor, scope, search_at, pickup_point, count FROM lookups
+                            WHERE actor=? AND thread=? AND scope=? AND search_at <= ?
+                            ORDER BY search_at DESC, id DESC LIMIT 1''',
+                         (demand.actor, demand.thread, demand.scope, demand.at)).fetchone()
+        return dict(row) if row else {}
 
     @staticmethod
-    def record_lookup(db, demand, revision, clue, results, allocation):
+    def record_lookup(db, demand, revision, clue, results, allocation, pickup_point=None):
         experiment, arm, epoch = allocation or (None, None, None)
         cursor = db.execute('''INSERT INTO lookups(actor, revision, thread, clue, scope, search_at, count,
-                                                   experiment, arm, outcome_epoch) VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                                                   experiment, arm, outcome_epoch, pickup_point)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
                             (demand.actor, revision, demand.thread, clue if demand.thread else None, demand.scope,
-                             demand.at, results, experiment, arm, epoch))
+                             demand.at, results, experiment, arm, epoch, pickup_point))
         return cursor.lastrowid

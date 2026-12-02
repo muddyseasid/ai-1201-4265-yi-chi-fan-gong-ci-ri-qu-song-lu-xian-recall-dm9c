@@ -99,10 +99,11 @@ class HandoffInquiry:
     limit: int
     custody_details: dict
     thread: str | None
+    recheck: bool = False
 
     @classmethod
     def parse(cls, raw, actor=None):
-        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread'}
+        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread', 'recheck'}
         if unknown:
             raise ContractError('unknown_request_field', min(unknown))
         custody_details = raw.get('facts', {})
@@ -111,6 +112,9 @@ class HandoffInquiry:
         claimed_actor = raw.get('actor', actor or 'operator')
         if actor is not None and claimed_actor != actor:
             raise ContractError('actor_mismatch', 'the request actor is determined by the gateway')
+        recheck = boolean(raw.get('recheck', False), 'recheck') if 'recheck' in raw else False
+        if recheck and not raw.get('thread'):
+            raise ContractError('recheck_requires_thread', 'a follow-up recheck must name the conversation thread')
         return cls(
             text(raw.get('query'), 'query', 480),
             instant(raw.get('at', int(time.time())), 'at'),
@@ -119,6 +123,7 @@ class HandoffInquiry:
             integer(raw.get('limit', 5), 'limit', 1, 20),
             validate_request_filters(custody_details),
             key(raw['thread'], 'thread') if raw.get('thread') is not None else None,
+            recheck,
         )
 
 
@@ -158,6 +163,7 @@ class RouteReview:
     withdrawn: set[str] = field(default_factory=set)
     pickup_trace: dict = field(default_factory=dict)
     approved_handoffs: list[dict] = field(default_factory=list)
+    recheck: dict | None = None
 
     def __post_init__(self):
         self.clinic_terms = self.clinic_terms or terms(self.demand.query)

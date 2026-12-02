@@ -36,13 +36,33 @@ def lexical_candidates(frame, rows):
             continue
         if permitted(frame, row):
             visible[row.ref] = row
-    scores = list(shelf.lexical(frame, visible))
-    for row, weight, hits in scores:
-        custody_details = row.custody_details | {'starts': row.starts, 'ends': row.ends, 'field': row.field,
-                             'keywords': row.keywords, 'matched': sorted(hits)}
-        frame.relay_offers[row.ref] = CourierOffer(row.ref, row.label, row.group, custody_details).vote('lexical', weight)
+    if frame.demand.recheck:
+        # A same-point recheck recalls from the live catalogue by the confirmed pickup
+        # point itself, so a rewritten glossary or stale query words cannot redirect it.
+        same_point_recall(frame, visible)
+    else:
+        scores = list(shelf.lexical(frame, visible))
+        for row, weight, hits in scores:
+            custody_details = row.custody_details | {'starts': row.starts, 'ends': row.ends, 'field': row.field,
+                                 'keywords': row.keywords, 'matched': sorted(hits)}
+            frame.relay_offers[row.ref] = CourierOffer(row.ref, row.label, row.group, custody_details).vote('lexical', weight)
     augment(frame, visible)
     operational_constraints(frame)
+
+
+def same_point_recall(frame, visible):
+    pickup_point = frame.recheck['pickup_point']
+    recalled = []
+    for ref, row in visible.items():
+        if row.custody_details.get('hub') != pickup_point:
+            continue
+        recalled.append(ref)
+        custody_details = row.custody_details | {'starts': row.starts, 'ends': row.ends, 'field': row.field,
+                                 'keywords': row.keywords, 'matched': [],
+                                 'recall': ('pickup_point',)}
+        frame.relay_offers[ref] = CourierOffer(row.ref, row.label, row.group, custody_details).vote('same_pickup_point', 1.0)
+    frame.indexed = set(recalled)
+    frame.pickup_trace['recall'] = {'pickup_point': pickup_point, 'same_point': len(recalled)}
 
 
 def permitted(frame, row):
@@ -80,6 +100,14 @@ def reciprocal(lanes):
 
 
 def augment(frame, visible):
+    if frame.demand.recheck:
+        # Same-point recalls keep their own provenance and score, independent of the
+        # term index and corridor ranking, so a glossary change cannot redirect them.
+        for entry in frame.relay_offers.values():
+            entry.custody_details['recall'] = ('pickup_point',)
+        frame.pickup_trace['recall'] = {'pickup_point': frame.recheck['pickup_point'],
+                                        'same_point': len(frame.relay_offers)}
+        return
     rank_based = tuple(item.ref for item in frame.ordered())
     policy_based = domain_lane(frame, visible)
     fused = reciprocal(((LEXICAL_WEIGHT, rank_based), (DOMAIN_WEIGHT, policy_based)))

@@ -23,7 +23,7 @@ ROUTES = [
 if EXPERIMENT:
     ROUTES.append(('POST', EXPOSURE_ROUTE, 'reader'))
 ROUTE_MAP = {(method, route): permission for method, route, permission in ROUTES}
-CONFLICTS = {'command_conflict', 'revision_conflict', 'feedback_conflict'}
+CONFLICTS = {'command_conflict', 'revision_conflict', 'feedback_conflict', 'pickup_confirmation_required'}
 
 
 @dataclass(frozen=True, slots=True)

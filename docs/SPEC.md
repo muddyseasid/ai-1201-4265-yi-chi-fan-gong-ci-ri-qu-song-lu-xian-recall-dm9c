@@ -4,7 +4,11 @@
 
 ## 业务请求
 
-- `POST /api/promise-handoff` 接受 `query`、`scope`、`limit`、`facts` 及可选 `thread`。`query` 最长 480 个字符，结果量上限 20。样本业务字段为 `pickup_from`, `pickup_at`, `handoff_grade`, `max_courier_minutes`, `minimum_signed_stops`, `min_prep_minutes`。
+- `POST /api/promise-handoff` 接受 `query`、`scope`、`limit`、`facts`、可选 `thread` 与可选 `recheck`。`query` 最长 480 个字符，结果量上限 20。样本业务字段为 `pickup_from`, `pickup_at`, `handoff_grade`, `max_courier_minutes`, `minimum_signed_stops`, `min_prep_minutes`。
+- 同点补查：请求带 `recheck: true` 且必须给出 `thread`。系统只在同一 `(actor, thread, scope)` 会话内找回最近一次查询所确认的 `facts.pickup_from`（取件点），再从当前发布版本的 `courier_routes` 目录中按 `hub == 取件点` 直接召回可派班次，绕过词条展开与倒排索引，随后仍按本次条件走完走廊、截单、资质、冻结与发布门槛等全部筛选。补查不沿用旧查询词，因此词典改写或旧词失效都不会把补查带离原取件点，新增到同一取件点的班次也不会被漏掉。
+- 补查回执在 `context.recheck` 注明承接关系：`picks_up_request`（被承接查询的回执 id）、`at`、`pickup_point`、`actor`、`scope`；结果记录的 `recall` 标为 `["pickup_point"]`，`context.recall` 给出取件点与召回数量。
+- 需要重新确认取件点的情形（返回 409 `pickup_confirmation_required`）：会话内没有留存取件点；最近一次查询改查别处且未查到可派班次（结果数为 0）；本次补查显式给出了与承接点不同的 `pickup_from`。重新以普通查询确认取件点后才能继续补查。未带 `thread` 的补查在解析期返回 400 `recheck_requires_thread`。
+- 会话隔离：线程记忆以 `(actor, thread, scope)` 为键。更换调度员（actor）或辖区（scope）后，同名会话无法承接对方确认过的取件点，补查按无记忆处理并要求重新确认。
 - `POST /api/releases` 接受 `command`、`expected`、`reason`、按模块传递的 `operations`、`withdrawals` 或独立 `restore`。每项变更全量替换同键记录，`{"ref":"物料标识","delete":true}` 删除原记录。相同命令重试返回原回执；以同一标识提交不同内容返回 409。
 - `GET /api/status` 返回已提交的版本号、当前模块摘要和最近 15 次发布。每条查询也记录版本、请求者和结果数量。有效期及窗口为 `[starts, ends)`，时间字段按 UTC 秒处理，样本用独立重放时钟。
 - 结果信用度与候选筛选属于业务规则。主要文本通道以标题、别名和原文的命中权重结合当前可见集合的逆文档频率打分；另一条按业务字段独立召回。秩融合对每路第 r 位累加 `权重 / (常数 + r)`，同分按记录号。窗口、权限、禁用和版本条件仍能淘汰命中项。
